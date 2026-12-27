@@ -15,21 +15,23 @@ Built by **Pennview Labs** (`Rygiel Holdings LLC`) as a clean, general-purpose o
 - **Privacy & Security by Default:** Loopback-only web UI (`127.0.0.1:8768`), a loopback Host allowlist + exact scheme/host/port `Origin` CSRF guard, strict CSP, `trust_env=False` + `follow_redirects=False` on LLM calls, scoped-IPv6/metadata/DNS-rebinding endpoint rejection, atomic SQLite (`WAL` + `secure_delete` + `BEGIN IMMEDIATE`), and owner-only (`0700`) vault directories.
 - **Reusable Python Library + CLI:** Import `localscribe` modules directly in your own local-first apps, or run `localscribe scan` / `localscribe serve` from the command line.
 
-## Quick Start
+## 60-Second Quick Start
 
-```bash
-pip install -e ".[dev]"
-bash scripts/run-local.sh
-# Opens http://127.0.0.1:8768 (vault stored at ~/localscribe-vault)
-```
+Pick your OS — LocalScribe creates a private `.venv`, installs itself, and opens strictly on `http://127.0.0.1:8768` (your scans stay in `~/localscribe-vault` / `%USERPROFILE%\localscribe-vault`, never uploaded anywhere):
 
-Or convert a scan/PDF straight from the CLI:
+- **Windows (double-click):** `scripts\launch-windows.bat`
+- **macOS (double-click):** `scripts/launch-macos.command` *(first run: `chmod +x scripts/launch-macos.command` if downloaded as a ZIP, or right-click → Open)*
+- **Linux / WSL2:**
+  ```bash
+  bash scripts/run-local.sh
+  ```
+- **Developer / CLI install:**
+  ```bash
+  pip install -e ".[dev]"
+  localscribe scan notes.png -o notes_searchable.pdf
+  ```
 
-```bash
-localscribe scan notes.png -o notes_searchable.pdf
-```
-
-### Connect Windows GPU Ollama (RX 6700 XT / RTX)
+### Connect Windows GPU Ollama (Optional — Better Handwriting Accuracy)
 
 ```powershell
 ollama pull qwen2.5vl:7b
