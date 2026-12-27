@@ -28,6 +28,7 @@ def test_launchers_exist_loopback_only_and_safe_batch_echo() -> None:
     assert "sys.version_info >= (3, 11)" in win_bat
     assert "if errorlevel 1 pause" in win_bat
     assert ' -I -c "import localscribe"' in win_bat
+    assert '\\"' not in win_bat  # cmd.exe does not support \" escaping
 
     mac_cmd = (SCRIPTS_DIR / "launch-macos.command").read_text(encoding="utf-8")
     assert 'HOST="127.0.0.1"' in mac_cmd

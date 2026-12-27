@@ -56,7 +56,7 @@ echo Starting LocalScribe on http://%HOST%:%PORT%
 ".venv\Scripts\python.exe" -I -c "import os; print('Vault folder:', os.environ.get('LOCALSCRIBE_VAULT_DIR', ''))"
 echo Press Ctrl+C to stop.
 echo.
-start "" /min cmd /c "timeout /t 3 /nobreak >nul & start \"\" \"http://%HOST%:%PORT%\""
+start "" /min cmd /c "timeout /t 3 /nobreak >nul & start http://%HOST%:%PORT%"
 ".venv\Scripts\python.exe" -m localscribe.cli serve --host %HOST% --port %PORT%
 if errorlevel 1 pause
 endlocal
