@@ -1,0 +1,37 @@
+# LocalScribe
+
+**100% local handwritten notes & document scans → verifiable searchable PDF.**
+
+Built by **Pennview Labs** (`Rygiel Holdings LLC`) as a clean, general-purpose open-source tool for digitizing notebooks, journals, meeting notes, receipts, field logs, recipes, and personal archive scans without uploading files to any cloud service.
+
+> **Scope:** LocalScribe is a general-purpose local document digitization utility provided AS-IS under the MIT License. It is **not** a hosted SaaS product or a regulated-records compliance platform.
+
+## Key Capabilities
+
+- **Backend-Agnostic Local Vision AI:** Works with any OpenAI-compatible local server (Ollama, LM Studio, `llama-server`) using loopback or private RFC-1918 LAN endpoints — plus automatic offline **Tesseract OCR** CPU fallback.
+- **Honest Uncertainty Markers:** Prompts vision models to flag unclear ink with `[UNCERTAIN: opt1 | opt2]` or `[ILLEGIBLE]` instead of guessing.
+- **Dual-Layer Archival Searchable PDF:** Keeps every original page image intact with an invisible wrapped searchable text layer and an optional verification appendix page showing exact review status (`VERIFIED` vs `NEEDS REVIEW`) on every page.
+- **Privacy & Security by Default:** Loopback-only web UI (`127.0.0.1:8768`), `TrustedHostMiddleware` + exact scheme/host/port `Origin` CSRF guard, strict CSP, `trust_env=False` + `follow_redirects=False` on LLM calls, scoped-IPv6/metadata/DNS-rebinding endpoint rejection, atomic SQLite (`WAL` + `secure_delete` + `BEGIN IMMEDIATE`), and owner-only (`0700`) vault directories.
+- **Reusable Python Library + CLI:** Import `localscribe` modules directly in your own local-first apps, or run `localscribe scan` / `localscribe serve` from the command line.
+
+## Quick Start
+
+```bash
+pip install -e ".[dev]"
+bash scripts/run-local.sh
+# Opens http://127.0.0.1:8768 (vault stored at ~/localscribe-vault)
+```
+
+Or convert a scan/PDF straight from the CLI:
+
+```bash
+localscribe scan notes.png -o notes_searchable.pdf
+```
+
+### Connect Windows GPU Ollama (RX 6700 XT / RTX)
+
+```powershell
+ollama pull qwen2.5vl:7b
+```
+
+Then configure the endpoint in **Local LLM Setup** (e.g., `http://127.0.0.1:11434/v1` on localhost or `http://<wsl-host-ip>:11434/v1` from WSL2). Public URLs and arbitrary DNS hostnames are blocked.
