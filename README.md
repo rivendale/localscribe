@@ -15,21 +15,25 @@ Built by **Pennview Labs** (`Rygiel Holdings LLC`) as a clean, general-purpose o
 - **Privacy & Security by Default:** Loopback-only web UI (`127.0.0.1:8768`), a loopback Host allowlist + exact scheme/host/port `Origin` CSRF guard, strict CSP, `trust_env=False` + `follow_redirects=False` on LLM calls, scoped-IPv6/metadata/DNS-rebinding endpoint rejection, atomic SQLite (`WAL` + `secure_delete` + `BEGIN IMMEDIATE`), and owner-only (`0700`) vault directories.
 - **Reusable Python Library + CLI:** Import `localscribe` modules directly in your own local-first apps, or run `localscribe scan` / `localscribe serve` from the command line.
 
-## Quick Start
+## 60-Second Quick Start
 
-```bash
-pip install -e ".[dev]"
-bash scripts/run-local.sh
-# Opens http://127.0.0.1:8768 (vault stored at ~/localscribe-vault)
-```
+Pick your OS — LocalScribe opens strictly on `http://127.0.0.1:8768` and keeps scans on your machine in `~/localscribe-vault` / `%USERPROFILE%\localscribe-vault` (unless you explicitly configure a private LAN inference endpoint in Local LLM Setup):
 
-Or convert a scan/PDF straight from the CLI:
+- **Windows (double-click, creates `.venv` automatically):** `scripts\launch-windows.bat`
+- **macOS (double-click, creates `.venv` automatically):** `scripts/launch-macos.command`
+  - *If downloaded as a ZIP:* run `chmod +x scripts/launch-macos.command` once in Terminal.
+  - *If Gatekeeper blocks first launch (macOS 15+):* open **System Settings → Privacy & Security → Open Anyway**.
+- **Linux / WSL2:**
+  ```bash
+  pip install -e ".[dev]"
+  bash scripts/run-local.sh
+  ```
+- **CLI usage:**
+  ```bash
+  localscribe scan notes.png -o notes_searchable.pdf
+  ```
 
-```bash
-localscribe scan notes.png -o notes_searchable.pdf
-```
-
-### Connect Windows GPU Ollama (RX 6700 XT / RTX)
+### Connect Windows GPU Ollama (Optional — Better Handwriting Accuracy)
 
 ```powershell
 ollama pull qwen2.5vl:7b
