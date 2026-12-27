@@ -6,6 +6,8 @@ Built by **Pennview Labs** (`Rygiel Holdings LLC`) as a clean, general-purpose o
 
 > **Scope:** LocalScribe is a general-purpose local document digitization utility provided AS-IS under the MIT License. It is **not** a hosted SaaS product or a regulated-records compliance platform.
 
+![LocalScribe local web UI showing vault upload, OCR engine selector, and loopback LLM status](docs/localscribe-ui.png)
+
 ## Key Capabilities
 
 - **Backend-Agnostic Local Vision AI:** Works with any OpenAI-compatible local server (Ollama, LM Studio, `llama-server`) using loopback or private LAN endpoints (RFC-1918 IPv4 / IPv6 ULA `fc00::/7`) — plus automatic offline **Tesseract OCR** CPU fallback.
@@ -40,3 +42,9 @@ ollama pull qwen2.5vl:7b
 ```
 
 Then configure the endpoint in **Local LLM Setup** (e.g., `http://127.0.0.1:11434/v1` on localhost or `http://<wsl-host-ip>:11434/v1` from WSL2). Public URLs and arbitrary DNS hostnames are blocked.
+
+## Contributing & Security
+
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [MIT License](LICENSE)
