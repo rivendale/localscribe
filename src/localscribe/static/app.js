@@ -10,6 +10,7 @@
     busyPages: new Set(),
     pendingSaves: new Set(),
     failedDrafts: new Map(),
+    openSeq: 0,
   };
 
   function el(tag, attrs, ...children) {
@@ -174,7 +175,9 @@
   async function openDocument(docId) {
     if (state.pendingSaves.size > 0) { window.alert('Save in progress; wait before switching documents.'); return; }
     if (!confirmDiscardIfDirty()) return;
+    const seq = ++state.openSeq;
     const data = await api(`/api/documents/${docId}`);
+    if (seq !== state.openSeq) return;
     if (state.pendingSaves.size > 0 || !confirmDiscardIfDirty()) return;
     state.activeDoc = data.document;
     state.activePageIndex = 0;

@@ -33,7 +33,11 @@ def test_api_workflow_security_and_cleanup(tmp_path: Path) -> None:
     assert h.headers["x-content-type-options"] == "nosniff"
     assert h.headers["cache-control"] == "no-store"
 
-    assert client.get("/api/health", headers={"Host": "evil.example.com"}).status_code == 400
+    # Verify [::1]:8768 IPv6 loopback host header works (and early 403/400 responses carry CSP)
+    h6 = client.get("/api/health", headers={"Host": "[::1]:8768"})
+    assert h6.status_code == 200
+    bad_h = client.get("/api/health", headers={"Host": "evil.example.com"})
+    assert bad_h.status_code == 400 and "default-src 'self'" in bad_h.headers["content-security-policy"]
     for hdrs in (
         {"Origin": "https://evil.example.com"},
         {"Origin": "null"},
@@ -41,7 +45,8 @@ def test_api_workflow_security_and_cleanup(tmp_path: Path) -> None:
         {"Origin": "http://["},
         {"Sec-Fetch-Site": "cross-site"},
     ):
-        assert client.post("/api/config", json={"base_url": "http://127.0.0.1:11434/v1"}, headers=hdrs).status_code == 403
+        r403 = client.post("/api/config", json={"base_url": "http://127.0.0.1:11434/v1"}, headers=hdrs)
+        assert r403.status_code == 403 and "default-src 'self'" in r403.headers["content-security-policy"]
 
     up = client.post(
         "/api/documents",
@@ -71,9 +76,66 @@ def test_api_workflow_security_and_cleanup(tmp_path: Path) -> None:
     assert client.delete(f"/api/documents/{doc_id}").status_code == 200
     assert not (vault / "uploads" / doc_id).exists()
 
-    # CLI scan smoke check
+    # CLI scan smoke check + input!=output + --force + uvicorn.run signature check
+    import inspect, uvicorn
+    from unittest.mock import patch as _patch
+    with _patch("localscribe.cli.uvicorn.run") as mock_run:
+        assert cli_main(["serve", "--host", "127.0.0.1", "--port", "8768", "--vault", str(tmp_path / "cli_v")]) == 0
+        _, kwargs = mock_run.call_args
+        sig = inspect.signature(uvicorn.Config.__init__)
+        for k in kwargs:
+            assert k in sig.parameters, f"Invalid uvicorn.Config kwarg: {k}"
+        assert kwargs.get("access_log") is False
+        assert kwargs.get("factory") is True
+
+    # Symlinked --vault must still be refused by _cmd_serve -> ensure_vault
+    real_v = tmp_path / "real_v"
+    real_v.mkdir()
+    link_v = tmp_path / "link_v"
+    link_v.symlink_to(real_v)
+    import os
+    from localscribe.security import ensure_vault, LocalOnlyViolationError
+    with _patch("localscribe.cli.uvicorn.run"):
+        cli_main(["serve", "--vault", str(link_v)])
+    try:
+        ensure_vault()
+    except LocalOnlyViolationError:
+        pass
+    else:
+        raise AssertionError("CLI --vault resolved symlink before ensure_vault")
+    os.environ.pop("LOCALSCRIBE_VAULT_DIR", None)
+
     src_img = tmp_path / "cli_in.png"
     dst_pdf = tmp_path / "cli_out.pdf"
     src_img.write_bytes(_png_bytes())
     assert cli_main(["scan", str(src_img), "-o", str(dst_pdf), "--engine", "tesseract"]) == 0
     assert dst_pdf.is_file() and dst_pdf.read_bytes().startswith(b"%PDF-")
+
+    # Refuses overwriting input in place and refuses existing output without --force
+    try:
+        cli_main(["scan", str(dst_pdf), "-o", str(dst_pdf), "--engine", "tesseract"])
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("CLI must refuse input == output")
+    try:
+        cli_main(["scan", str(src_img), "-o", str(dst_pdf), "--engine", "tesseract"])
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("CLI must refuse overwrite without --force")
+
+    # sweep_stale_exports ignores unrelated PDFs and fresh temp exports
+    exports_dir = vault / "exports"
+    user_pdf = exports_dir / "my_important_file.pdf"
+    fresh_tmp = exports_dir / "0123456789abcdef_fresh.pdf"
+    old_tmp = exports_dir / "0123456789abcdef_old.pdf"
+    user_pdf.write_bytes(b"%PDF-user")
+    fresh_tmp.write_bytes(b"%PDF-fresh")
+    old_tmp.write_bytes(b"%PDF-old")
+    os.utime(old_tmp, (1000, 1000))
+    from localscribe.vault import LocalVaultStore
+    LocalVaultStore(vault)
+    assert user_pdf.exists()
+    assert fresh_tmp.exists()
+    assert not old_tmp.exists()

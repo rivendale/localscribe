@@ -203,22 +203,44 @@ def build_searchable_pdf(
 
                 clean_text = pdf_safe_text((page.text or "").strip())
                 if clean_text:
-                    max_chars = max(40, int((page_w - 36.0) / 4.8))
-                    wrapped_lines: list[str] = []
-                    for ln in clean_text.splitlines():
-                        if ln.strip():
-                            wrapped_lines.extend(textwrap.wrap(ln, width=max_chars) or [ln])
+                    margin = 18.0
+                    max_line_w = max(80.0, page_w - margin * 2)
+                    usable_h = max(40.0, page_h - margin * 2)
+
+                    def _wrap_by_width(raw_text: str, fsize: float) -> list[str]:
+                        out: list[str] = []
+                        for ln in raw_text.splitlines():
+                            words = ln.split()
+                            if not words:
+                                continue
+                            cur = words[0]
+                            for w in words[1:]:
+                                cand = f"{cur} {w}"
+                                if fitz.get_text_length(cand, fontname="helv", fontsize=fsize) <= max_line_w:
+                                    cur = cand
+                                else:
+                                    out.append(cur)
+                                    cur = w
+                            out.append(cur)
+                        return out
+
+                    font_size = 10.0
+                    wrapped_lines = _wrap_by_width(clean_text, font_size)
+                    while wrapped_lines and len(wrapped_lines) * (font_size * 1.15) > usable_h and font_size > 4.0:
+                        font_size = max(4.0, font_size - 1.0)
+                        wrapped_lines = _wrap_by_width(clean_text, font_size)
                     if wrapped_lines:
-                        margin = 18.0
-                        usable_h = max(40.0, page_h - margin * 2)
                         step_y = usable_h / max(1, len(wrapped_lines))
-                        font_size = max(6.0, min(11.0, step_y * 0.72))
+                        draw_size = max(3.5, min(font_size, step_y * 0.85))
                         for i, line in enumerate(wrapped_lines):
                             y = margin + (i + 0.8) * step_y
+                            # Shrink further only if a single unbroken token exceeds max_line_w.
+                            lw = fitz.get_text_length(line, fontname="helv", fontsize=draw_size)
+                            line_fs = draw_size * (max_line_w / lw) if lw > max_line_w and lw > 0 else draw_size
                             pdf_page.insert_text(
                                 fitz.Point(margin, min(page_h - 6.0, y)),
                                 line,
-                                fontsize=font_size,
+                                fontsize=max(2.0, line_fs),
                                 fontname="helv",
                                 render_mode=3,
                             )

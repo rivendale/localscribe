@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -17,7 +18,8 @@ from localscribe.security import DEFAULT_LLM_URL, validate_bind_host, validate_l
 def _cmd_serve(args: argparse.Namespace) -> int:
     host = validate_bind_host(args.host)
     if args.vault:
-        os.environ["LOCALSCRIBE_VAULT_DIR"] = str(Path(args.vault).expanduser().resolve())
+        # Preserve symlinks (do NOT .resolve()) so ensure_vault() catches and refuses symlinked roots.
+        os.environ["LOCALSCRIBE_VAULT_DIR"] = os.path.abspath(os.path.expanduser(args.vault))
     if args.llm_url:
         os.environ["LOCALSCRIBE_LLM_URL"] = validate_local_endpoint(args.llm_url)
     uvicorn.run(
@@ -25,7 +27,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         factory=True,
         host=host,
         port=int(args.port),
-        no_access_log=True,
+        access_log=False,
     )
     return 0
 
@@ -35,6 +37,16 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     dst = Path(args.output).expanduser().resolve()
     if not src.is_file():
         raise SystemExit(f"Input file not found: {src}")
+    if dst.exists():
+        try:
+            same = os.path.samefile(src, dst)
+        except OSError:
+            same = src == dst
+        if same:
+            raise SystemExit("Refusing to overwrite the input file in place. Choose a different --output path.")
+        if not args.force:
+            raise SystemExit(f"Output file already exists: {dst} (pass --force to overwrite).")
+
     client = LocalLlmClient(
         base_url=validate_local_endpoint(args.llm_url),
         vision_model=args.vision_model,
@@ -43,16 +55,25 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     if args.engine == "vlm" and not use_vlm:
         raise SystemExit(f"Local vision LLM unreachable at {client.base_url}")
 
+    failed_pages: list[int] = []
     with tempfile.TemporaryDirectory(prefix="localscribe-cli-") as tmp:
         page_paths = ingest_document(src.read_bytes(), src.name, Path(tmp))
         pdf_pages: list[PageForPdf] = []
         for idx, p in enumerate(page_paths, start=1):
             if use_vlm:
-                res = client.transcribe_image(p)
+                try:
+                    res = client.transcribe_image(p)
+                except Exception as exc:
+                    if args.engine == "vlm":
+                        raise SystemExit(f"Vision LLM failed on page {idx}: {exc}") from exc
+                    print(f"Warning: vision LLM failed on page {idx} ({exc}); falling back to Tesseract.", file=sys.stderr)
+                    res = ocr_tesseract_fallback(p)
                 if not res.ok and args.engine == "auto":
                     res = ocr_tesseract_fallback(p)
             else:
                 res = ocr_tesseract_fallback(p)
+            if not res.ok:
+                failed_pages.append(idx)
             pdf_pages.append(
                 PageForPdf(
                     page_number=idx,
@@ -62,7 +83,20 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                     ocr_engine=res.engine,
                 )
             )
-        build_searchable_pdf(args.title or src.stem, pdf_pages, dst, include_appendix=not args.no_appendix)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_out_name = tempfile.mkstemp(prefix=".localscribe_", suffix=".pdf", dir=dst.parent)
+        os.close(fd)
+        tmp_out = Path(tmp_out_name)
+        try:
+            build_searchable_pdf(args.title or src.stem, pdf_pages, tmp_out, include_appendix=not args.no_appendix)
+            os.replace(tmp_out, dst)
+        except Exception:
+            tmp_out.unlink(missing_ok=True)
+            raise
+
+    if failed_pages:
+        print(f"Warning: OCR failed on page(s) {failed_pages}; output written to {dst}", file=sys.stderr)
+        return 1
     print(f"Wrote searchable PDF ({len(pdf_pages)} page(s)): {dst}")
     return 0
 
@@ -86,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--llm-url", default=os.environ.get("LOCALSCRIBE_LLM_URL", DEFAULT_LLM_URL))
     p_scan.add_argument("--vision-model", default=os.environ.get("LOCALSCRIBE_VISION_MODEL", "qwen2.5vl:7b"))
     p_scan.add_argument("--no-appendix", action="store_true")
+    p_scan.add_argument("--force", action="store_true", help="Overwrite an existing output file (never overwrites input).")
     p_scan.set_defaults(func=_cmd_scan)
 
     args = parser.parse_args(argv)

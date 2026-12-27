@@ -76,6 +76,19 @@ def test_searchable_pdf_unicode_and_long_title_status(tmp_path: Path) -> None:
             ap = doc.load_page(idx).get_text()
             assert "NEEDS HUMAN REVIEW" in ap
 
+    # Measured glyph-width wrap: 105+ char line with appendix disabled MUST preserve final word!
+    no_ap = tmp_path / "no_ap.pdf"
+    line_105 = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma FINALWORD123"
+    build_searchable_pdf(
+        "WidthCheck",
+        [PageForPdf(1, pages[0], line_105, verified=True, ocr_engine="tesseract")],
+        no_ap,
+        include_appendix=False,
+    )
+    with fitz.open(no_ap) as doc:
+        txt = doc.load_page(0).get_text()
+        assert "FINALWORD123" in txt
+
 
 def test_rejects_empty_bad_ext_encrypted_and_eps(tmp_path: Path) -> None:
     with pytest.raises(ValueError):

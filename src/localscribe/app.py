@@ -15,7 +15,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from localscribe.llm_client import LocalLlmClient, ocr_tesseract_fallback, scrub_surrogates, tesseract_available
 from localscribe.pdf_engine import MAX_UPLOAD_BYTES, PageForPdf, build_searchable_pdf, ingest_document
@@ -31,8 +30,26 @@ from localscribe.vault import LocalVaultStore
 STATIC_DIR = Path(__file__).parent / "static"
 _ID_RE = re.compile(r"^[a-f0-9]{16}$")
 _MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 2 * 1024 * 1024
-_ALLOWED_HOSTS = ["127.0.0.1", "localhost", "::1", "[::1]"]
+_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _extract_host(raw_host: str) -> str:
+    h = (raw_host or "").strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        return h[1:end] if end != -1 else h
+    return h.split(":", 1)[0].rstrip(".")
+
+
+def _apply_security_headers(resp, path: str) -> None:
+    resp.headers["Content-Security-Policy"] = STRICT_CSP
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
 
 STRICT_CSP = (
     "default-src 'self'; "
@@ -142,39 +159,47 @@ def create_app(
         return base[:80] or fallback
 
     app = FastAPI(title="LocalScribe", docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_ALLOWED_HOSTS)
 
     @app.middleware("http")
     async def security_and_csrf_middleware(request, call_next):
+        req_host = _extract_host(request.headers.get("host") or "")
+        if req_host not in _ALLOWED_HOSTS:
+            resp = JSONResponse(status_code=400, content={"detail": "Invalid host header."})
+            _apply_security_headers(resp, request.url.path)
+            return resp
         if request.method in _STATE_CHANGING_METHODS:
             if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
-                return JSONResponse(status_code=403, content={"detail": "Cross-site state-changing requests are blocked."})
+                resp = JSONResponse(status_code=403, content={"detail": "Cross-site state-changing requests are blocked."})
+                _apply_security_headers(resp, request.url.path)
+                return resp
             origin = (request.headers.get("origin") or "").strip()
             if origin:
                 try:
                     parsed_o = urlsplit(origin)
                 except ValueError:
-                    return JSONResponse(status_code=403, content={"detail": "Malformed Origin header."})
+                    resp = JSONResponse(status_code=403, content={"detail": "Malformed Origin header."})
+                    _apply_security_headers(resp, request.url.path)
+                    return resp
                 o_norm = f"{parsed_o.scheme.lower()}://{parsed_o.netloc.lower()}" if parsed_o.scheme and parsed_o.netloc else ""
                 if not o_norm or o_norm != _expected_origin(request):
-                    return JSONResponse(status_code=403, content={"detail": "Cross-origin requests are blocked."})
+                    resp = JSONResponse(status_code=403, content={"detail": "Cross-origin requests are blocked."})
+                    _apply_security_headers(resp, request.url.path)
+                    return resp
             if request.url.path == "/api/documents":
                 cl_raw = request.headers.get("content-length")
                 if cl_raw is not None:
                     try:
                         if int(cl_raw) > _MAX_REQUEST_BYTES:
-                            return JSONResponse(status_code=413, content={"detail": "Upload exceeds 50 MB safety limit."})
+                            resp = JSONResponse(status_code=413, content={"detail": "Upload exceeds 50 MB safety limit."})
+                            _apply_security_headers(resp, request.url.path)
+                            return resp
                     except ValueError:
-                        return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                        resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                        _apply_security_headers(resp, request.url.path)
+                        return resp
 
         resp = await call_next(request)
-        resp.headers["Content-Security-Policy"] = STRICT_CSP
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["Referrer-Policy"] = "no-referrer"
-        resp.headers["X-Frame-Options"] = "DENY"
-        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        if request.url.path.startswith("/api/"):
-            resp.headers["Cache-Control"] = "no-store"
+        _apply_security_headers(resp, request.url.path)
         return resp
 
     @app.get("/api/health")
@@ -256,6 +281,8 @@ def create_app(
         doc = store.get_document(doc_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found.")
+        if not doc.get("pages"):
+            raise HTTPException(status_code=409, detail="Document has no pages yet; wait for upload to finish.")
         return {"document": doc}
 
     @app.delete("/api/documents/{doc_id}")
@@ -296,10 +323,11 @@ def create_app(
             raise HTTPException(status_code=404, detail="Page not found.")
         img_path = safe_vault_path(store.vault_dir, page["image_relpath"])
         text, spans, eng, notes, ok = _run_ocr(img_path, engine)
-        updated = store.update_page_ocr(page_id, text, spans, eng, notes, replace_verified=replace_verified, ocr_ok=ok)
+        effective_ok = bool(ok) and (bool(text.strip()) or not (page.get("verified_text") or "").strip())
+        updated = store.update_page_ocr(page_id, text, spans, eng, notes, replace_verified=replace_verified, ocr_ok=effective_ok)
         if updated is None:
             raise HTTPException(status_code=404, detail="Page was deleted while running OCR.")
-        return {"page": updated, "ocr_ok": ok}
+        return {"page": updated, "ocr_ok": effective_ok}
 
     @app.patch("/api/pages/{page_id}")
     def patch_page(page_id: str, body: PagePatch) -> dict[str, Any]:
@@ -315,6 +343,8 @@ def create_app(
         doc = store.get_document(doc_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found.")
+        if not doc.get("pages"):
+            raise HTTPException(status_code=409, detail="Document has no pages yet; wait for upload to finish.")
         pages = [
             PageForPdf(
                 page_number=p["page_number"],

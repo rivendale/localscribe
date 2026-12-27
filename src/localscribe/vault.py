@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -14,6 +16,9 @@ from localscribe.llm_client import UNCERTAIN_RE, scrub_surrogates
 from localscribe.security import ensure_vault, safe_vault_path
 
 VALID_DOC_TYPES = frozenset({"notes", "journal", "meeting", "receipt", "letter", "archive"})
+
+
+_APP_EXPORT_RE = re.compile(r"^[0-9a-f]{16}_.+\.pdf$", re.IGNORECASE)
 
 
 def _utc_now() -> str:
@@ -27,23 +32,31 @@ class LocalVaultStore:
         self._init_schema()
         self.sweep_stale_exports()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA secure_delete = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("PRAGMA journal_mode = WAL")
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA secure_delete = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("BEGIN IMMEDIATE")
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("BEGIN IMMEDIATE")
             yield conn
             conn.execute("COMMIT")
         except BaseException:
@@ -86,17 +99,21 @@ class LocalVaultStore:
             if "manually_edited" not in cols:
                 conn.execute("ALTER TABLE pages ADD COLUMN manually_edited INTEGER NOT NULL DEFAULT 0")
 
-    def sweep_stale_exports(self) -> int:
+    def sweep_stale_exports(self, *, max_age_s: float = 3600.0) -> int:
+        """Delete only stale app-generated temp export PDFs matching <16-hex>_*.pdf."""
         exports_dir = self.vault_dir / "exports"
         removed = 0
+        cutoff = time.time() - max_age_s
         if exports_dir.exists():
             for child in list(exports_dir.iterdir()):
-                if child.is_file() and child.suffix.lower() == ".pdf":
-                    try:
+                if not child.is_file() or not _APP_EXPORT_RE.fullmatch(child.name):
+                    continue
+                try:
+                    if child.stat().st_mtime <= cutoff:
                         child.unlink(missing_ok=True)
                         removed += 1
-                    except OSError:
-                        pass
+                except OSError:
+                    pass
         return removed
 
     def remove_upload_dir(self, doc_id: str) -> list[str]:

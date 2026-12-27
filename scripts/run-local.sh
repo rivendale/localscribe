@@ -11,4 +11,4 @@ PORT="${LOCALSCRIBE_PORT:-8768}"
 
 export PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
 echo "Starting LocalScribe on http://${HOST}:${PORT} (vault: ${LOCALSCRIBE_VAULT_DIR:-$HOME/localscribe-vault})"
-exec python3 -m uvicorn --factory localscribe.app:create_app --host "${HOST}" --port "${PORT}" --no-access-log
+exec python3 -m localscribe.cli serve --host "${HOST}" --port "${PORT}"
