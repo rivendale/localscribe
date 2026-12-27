@@ -33,11 +33,24 @@ def test_api_workflow_security_and_cleanup(tmp_path: Path) -> None:
     assert h.headers["x-content-type-options"] == "nosniff"
     assert h.headers["cache-control"] == "no-store"
 
-    # Verify [::1]:8768 IPv6 loopback host header works (and early 403/400 responses carry CSP)
+    # Verify [::1]:8768 IPv6 loopback host header works (GET + POST Origin allow/deny), and malformed Host returns 400 with CSP
     h6 = client.get("/api/health", headers={"Host": "[::1]:8768"})
     assert h6.status_code == 200
-    bad_h = client.get("/api/health", headers={"Host": "evil.example.com"})
-    assert bad_h.status_code == 400 and "default-src 'self'" in bad_h.headers["content-security-policy"]
+    p6_ok = client.post(
+        "/api/config",
+        json={"base_url": "http://127.0.0.1:11434/v1"},
+        headers={"Host": "[::1]:8768", "Origin": "http://[::1]:8768"},
+    )
+    assert p6_ok.status_code == 200
+    p6_bad = client.post(
+        "/api/config",
+        json={"base_url": "http://127.0.0.1:11434/v1"},
+        headers={"Host": "[::1]:8768", "Origin": "http://127.0.0.1:8768"},
+    )
+    assert p6_bad.status_code == 403 and "default-src 'self'" in p6_bad.headers["content-security-policy"]
+    for bad_host in ("evil.example.com", "[", "localhost:8768/x?", "localhost:99999", "localhost:abc", "::1"):
+        bad_h = client.get("/api/health", headers={"Host": bad_host})
+        assert bad_h.status_code == 400 and "default-src 'self'" in bad_h.headers["content-security-policy"], f"Host={bad_host!r} got {bad_h.status_code}"
     for hdrs in (
         {"Origin": "https://evil.example.com"},
         {"Origin": "null"},
@@ -62,6 +75,23 @@ def test_api_workflow_security_and_cleanup(tmp_path: Path) -> None:
     p = client.post(f"/api/pages/{page_id}/ocr?engine=tesseract&replace_verified=false").json()["page"]
     assert p["verified_text"] == "Flour 250g [ILLEGIBLE: sugar]"
     assert "[ILLEGIBLE: sugar]" in p["uncertain_spans"]
+
+    # OCR rerun with effective_ok=False (empty or failed OCR) preserves existing text even when replace_verified=true
+    from localscribe.llm_client import TranscriptionResult
+    with patch("localscribe.app.ocr_tesseract_fallback", return_value=TranscriptionResult(text="", uncertain_spans=[], engine="tesseract", ok=False, notes="empty")):
+        rr = client.post(f"/api/pages/{page_id}/ocr?engine=tesseract&replace_verified=true")
+        assert rr.status_code == 200
+        assert rr.json()["ocr_ok"] is False
+        assert rr.json()["page"]["verified_text"] == "Flour 250g [ILLEGIBLE: sugar]"
+
+    # Zero-page document: GET returns 200, searchable.pdf returns 409, DELETE returns 200
+    from localscribe.vault import LocalVaultStore
+    zero_store = LocalVaultStore(vault)
+    zero_doc = zero_store.create_document("Interrupted Upload", "zero.png", "notes")
+    assert client.get(f"/api/documents/{zero_doc['id']}").status_code == 200
+    assert client.get(f"/api/documents/{zero_doc['id']}").json()["document"]["pages"] == []
+    assert client.get(f"/api/documents/{zero_doc['id']}/searchable.pdf").status_code == 409
+    assert client.delete(f"/api/documents/{zero_doc['id']}").status_code == 200
 
     # Searchable PDF export cleans up temp file immediately
     pdf_resp = client.get(f"/api/documents/{doc_id}/searchable.pdf")
@@ -125,17 +155,35 @@ def test_api_workflow_security_and_cleanup(tmp_path: Path) -> None:
     else:
         raise AssertionError("CLI must refuse overwrite without --force")
 
-    # sweep_stale_exports ignores unrelated PDFs and fresh temp exports
+    # --force overwrite succeeds when src != dst
+    assert cli_main(["scan", str(src_img), "-o", str(dst_pdf), "--engine", "tesseract", "--force"]) == 0
+    assert dst_pdf.is_file() and dst_pdf.read_bytes().startswith(b"%PDF-")
+
+    # auto-mode VLM exception falls back to Tesseract and returns exit 1 when Tesseract also fails
+    fail_out = tmp_path / "cli_fail.pdf"
+    with (
+        _patch("localscribe.cli.LocalLlmClient.probe", return_value={"available": True}),
+        _patch("localscribe.cli.LocalLlmClient.transcribe_image", side_effect=RuntimeError("boom")),
+        _patch("localscribe.cli.ocr_tesseract_fallback", return_value=TranscriptionResult(text="", uncertain_spans=[], engine="tesseract", ok=False, notes="no text")),
+    ):
+        rc = cli_main(["scan", str(src_img), "-o", str(fail_out), "--engine", "auto"])
+        assert rc == 1
+        assert fail_out.is_file() and fail_out.read_bytes().startswith(b"%PDF-")
+
+    # sweep_stale_exports ignores unrelated PDFs, uppercase-hex PDFs, and fresh temp exports
     exports_dir = vault / "exports"
     user_pdf = exports_dir / "my_important_file.pdf"
+    upper_hex_pdf = exports_dir / "0123456789ABCDEF_upper.pdf"
     fresh_tmp = exports_dir / "0123456789abcdef_fresh.pdf"
     old_tmp = exports_dir / "0123456789abcdef_old.pdf"
     user_pdf.write_bytes(b"%PDF-user")
+    upper_hex_pdf.write_bytes(b"%PDF-upper")
     fresh_tmp.write_bytes(b"%PDF-fresh")
     old_tmp.write_bytes(b"%PDF-old")
+    os.utime(upper_hex_pdf, (1000, 1000))
     os.utime(old_tmp, (1000, 1000))
-    from localscribe.vault import LocalVaultStore
     LocalVaultStore(vault)
     assert user_pdf.exists()
+    assert upper_hex_pdf.exists()
     assert fresh_tmp.exists()
     assert not old_tmp.exists()

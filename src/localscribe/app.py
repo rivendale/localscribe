@@ -34,12 +34,26 @@ _ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+_HOST_IPV6_RE = re.compile(r"^\[([0-9a-f:]+)\](?::([0-9]{1,5}))?$")
+_HOST_PLAIN_RE = re.compile(r"^([a-z0-9.-]+?)\.?(?::([0-9]{1,5}))?$")
+
+
 def _extract_host(raw_host: str) -> str:
     h = (raw_host or "").strip().lower()
+    if not h:
+        return ""
     if h.startswith("["):
-        end = h.find("]")
-        return h[1:end] if end != -1 else h
-    return h.split(":", 1)[0].rstrip(".")
+        m = _HOST_IPV6_RE.fullmatch(h)
+    else:
+        m = _HOST_PLAIN_RE.fullmatch(h)
+    if not m:
+        return ""
+    host, port = m.group(1), m.group(2)
+    if port is not None:
+        port_num = int(port)
+        if not (1 <= port_num <= 65535):
+            return ""
+    return host
 
 
 def _apply_security_headers(resp, path: str) -> None:
@@ -78,7 +92,7 @@ def _cleanup_file(path: Path) -> None:
 
 
 def _expected_origin(request) -> str:
-    scheme = (request.url.scheme or "http").lower()
+    scheme = (request.scope.get("scheme") or "http").lower()
     host = (request.headers.get("host") or "").strip().lower()
     return f"{scheme}://{host}"
 
@@ -162,15 +176,16 @@ def create_app(
 
     @app.middleware("http")
     async def security_and_csrf_middleware(request, call_next):
+        req_path = request.scope.get("path", "")
         req_host = _extract_host(request.headers.get("host") or "")
         if req_host not in _ALLOWED_HOSTS:
             resp = JSONResponse(status_code=400, content={"detail": "Invalid host header."})
-            _apply_security_headers(resp, request.url.path)
+            _apply_security_headers(resp, req_path)
             return resp
         if request.method in _STATE_CHANGING_METHODS:
             if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
                 resp = JSONResponse(status_code=403, content={"detail": "Cross-site state-changing requests are blocked."})
-                _apply_security_headers(resp, request.url.path)
+                _apply_security_headers(resp, req_path)
                 return resp
             origin = (request.headers.get("origin") or "").strip()
             if origin:
@@ -178,28 +193,28 @@ def create_app(
                     parsed_o = urlsplit(origin)
                 except ValueError:
                     resp = JSONResponse(status_code=403, content={"detail": "Malformed Origin header."})
-                    _apply_security_headers(resp, request.url.path)
+                    _apply_security_headers(resp, req_path)
                     return resp
                 o_norm = f"{parsed_o.scheme.lower()}://{parsed_o.netloc.lower()}" if parsed_o.scheme and parsed_o.netloc else ""
                 if not o_norm or o_norm != _expected_origin(request):
                     resp = JSONResponse(status_code=403, content={"detail": "Cross-origin requests are blocked."})
-                    _apply_security_headers(resp, request.url.path)
+                    _apply_security_headers(resp, req_path)
                     return resp
-            if request.url.path == "/api/documents":
+            if req_path == "/api/documents":
                 cl_raw = request.headers.get("content-length")
                 if cl_raw is not None:
                     try:
                         if int(cl_raw) > _MAX_REQUEST_BYTES:
                             resp = JSONResponse(status_code=413, content={"detail": "Upload exceeds 50 MB safety limit."})
-                            _apply_security_headers(resp, request.url.path)
+                            _apply_security_headers(resp, req_path)
                             return resp
                     except ValueError:
                         resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
-                        _apply_security_headers(resp, request.url.path)
+                        _apply_security_headers(resp, req_path)
                         return resp
 
         resp = await call_next(request)
-        _apply_security_headers(resp, request.url.path)
+        _apply_security_headers(resp, req_path)
         return resp
 
     @app.get("/api/health")
@@ -281,8 +296,6 @@ def create_app(
         doc = store.get_document(doc_id)
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found.")
-        if not doc.get("pages"):
-            raise HTTPException(status_code=409, detail="Document has no pages yet; wait for upload to finish.")
         return {"document": doc}
 
     @app.delete("/api/documents/{doc_id}")

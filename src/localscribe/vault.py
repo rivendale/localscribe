@@ -18,7 +18,7 @@ from localscribe.security import ensure_vault, safe_vault_path
 VALID_DOC_TYPES = frozenset({"notes", "journal", "meeting", "receipt", "letter", "archive"})
 
 
-_APP_EXPORT_RE = re.compile(r"^[0-9a-f]{16}_.+\.pdf$", re.IGNORECASE)
+_APP_EXPORT_RE = re.compile(r"^[0-9a-f]{16}_.+\.pdf$")
 
 
 def _utc_now() -> str:

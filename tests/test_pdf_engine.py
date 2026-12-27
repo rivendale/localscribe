@@ -89,6 +89,19 @@ def test_searchable_pdf_unicode_and_long_title_status(tmp_path: Path) -> None:
         txt = doc.load_page(0).get_text()
         assert "FINALWORD123" in txt
 
+    # Oversized unbroken token shrinks to fit line width without clipping
+    tok_pdf = tmp_path / "tok.pdf"
+    long_tok = "TOKEN_" + ("X" * 160) + "_END"
+    build_searchable_pdf(
+        "TokenShrink",
+        [PageForPdf(1, pages[0], long_tok, verified=True, ocr_engine="tesseract")],
+        tok_pdf,
+        include_appendix=False,
+    )
+    with fitz.open(tok_pdf) as doc:
+        txt = doc.load_page(0).get_text()
+        assert "TOKEN_" in txt and "_END" in txt
+
 
 def test_rejects_empty_bad_ext_encrypted_and_eps(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
