@@ -16,12 +16,23 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ ! -x ".venv/bin/python" ]; then
+if [ -x ".venv/bin/python" ]; then
+  if ! .venv/bin/python -I -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+    echo "Error: existing .venv uses Python older than 3.11. Remove .venv and re-run after installing Python 3.11+."
+    read -r -p "Press Enter to close..." _
+    exit 1
+  fi
+else
+  if ! python3 -I -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+    echo "Error: Python 3.11+ is required (macOS ships Python 3.9). Install Python 3.11+ from python.org or Homebrew."
+    read -r -p "Press Enter to close..." _
+    exit 1
+  fi
   echo "Creating local virtual environment in .venv ..."
   python3 -m venv .venv
 fi
 
-if ! .venv/bin/python -c "import localscribe" >/dev/null 2>&1; then
+if ! .venv/bin/python -I -c "import localscribe" >/dev/null 2>&1; then
   echo "Installing LocalScribe into .venv ..."
   .venv/bin/python -m pip install -e .
 fi

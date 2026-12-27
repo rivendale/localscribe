@@ -17,17 +17,19 @@ Built by **Pennview Labs** (`Rygiel Holdings LLC`) as a clean, general-purpose o
 
 ## 60-Second Quick Start
 
-Pick your OS — LocalScribe creates a private `.venv`, installs itself, and opens strictly on `http://127.0.0.1:8768` (your scans stay in `~/localscribe-vault` / `%USERPROFILE%\localscribe-vault`, never uploaded anywhere):
+Pick your OS — LocalScribe opens strictly on `http://127.0.0.1:8768` and keeps scans on your machine in `~/localscribe-vault` / `%USERPROFILE%\localscribe-vault` (unless you explicitly configure a private LAN inference endpoint in Local LLM Setup):
 
-- **Windows (double-click):** `scripts\launch-windows.bat`
-- **macOS (double-click):** `scripts/launch-macos.command` *(first run: `chmod +x scripts/launch-macos.command` if downloaded as a ZIP, or right-click → Open)*
+- **Windows (double-click, creates `.venv` automatically):** `scripts\launch-windows.bat`
+- **macOS (double-click, creates `.venv` automatically):** `scripts/launch-macos.command`
+  - *If downloaded as a ZIP:* run `chmod +x scripts/launch-macos.command` once in Terminal.
+  - *If Gatekeeper blocks first launch (macOS 15+):* open **System Settings → Privacy & Security → Open Anyway**.
 - **Linux / WSL2:**
   ```bash
+  pip install -e ".[dev]"
   bash scripts/run-local.sh
   ```
-- **Developer / CLI install:**
+- **CLI usage:**
   ```bash
-  pip install -e ".[dev]"
   localscribe scan notes.png -o notes_searchable.pdf
   ```
 
